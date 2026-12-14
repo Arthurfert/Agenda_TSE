@@ -2,8 +2,6 @@ CONFIG = {
     'identifiant_tse': "nom.prenom",
     'mot_de_passe_tse': "votre-mot-de-passe",
 
-    # Nouveau intranet EDITH - laissez vide pour utiliser le défaut https://intranet.telecomste.fr
-    # Pour revenir à l'ancien intranet: "https://www.telecom-st-etienne.fr/intranet"
     'base_url': "https://intranet.telecomste.fr",
 
     # 2FA TOTP - Secret base32 de votre application d'authentification (Google Authenticator, etc.)

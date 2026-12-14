@@ -20,7 +20,6 @@ SCOPES = ['https://www.googleapis.com/auth/calendar']
 class TSESession:
     def __init__(self, base_url=None):
         self.session = requests.Session()
-        # Nouveau intranet par défaut. Ancien: https://www.telecom-st-etienne.fr/intranet
         self.base_url = (base_url or CONFIG.get('base_url') or "https://intranet.telecomste.fr").rstrip('/')
         self.is_connected = False
         # Fichier pour persister le cookie "remember_device" (30 jours)
@@ -56,9 +55,6 @@ class TSESession:
         except Exception as e:
             logger.warning(f"Impossible de sauvegarder cookies: {e}")
 
-    def _is_old_intranet(self):
-        return 'telecom-st-etienne.fr' in self.base_url
-
     def _extract_csrf_token(self, html):
         soup = BeautifulSoup(html, 'html.parser')
         # 1. input _token
@@ -84,10 +80,7 @@ class TSESession:
 
     # ---------- Login ----------
     def login(self, username, password, totp_code=None, totp_secret=None):
-        """Connexion à l'intranet EDITH (ou ancien intranet si base_url ancienne)"""
-        if self._is_old_intranet():
-            return self._login_old(username, password)
-
+        """Connexion à l'intranet EDITH"""
         # Si des cookies persistés semblent valides, tester d'abord
         try:
             test = self.session.get(f"{self.base_url}/", timeout=10, allow_redirects=True)
@@ -237,48 +230,15 @@ class TSESession:
             logger.error(f"Erreur de connexion: {e}")
             raise
 
-    def _login_old(self, username, password):
-        """Ancien intranet TSE (compatibilité)"""
-        try:
-            login_url = f"{self.base_url}/login.php"
-            self.session.get(login_url, timeout=10)
-            login_data = {
-                'username': username,
-                'password': password,
-                'referer': self.base_url
-            }
-            response = self.session.post(login_url, data=login_data, timeout=10)
-            response.raise_for_status()
-            self.is_connected = 'Connecté en tant que' in response.text
-            if not self.is_connected:
-                raise Exception('Échec de connexion - Vérifiez vos identifiants')
-            logger.info("Connexion réussie (ancien intranet) !")
-            return True
-        except Exception as e:
-            logger.error(f"Erreur de connexion (ancien): {e}")
-            raise
-
     def get_agenda_for_week(self, week_number, year):
-        """Récupère l'agenda pour une semaine donnée (nouveau + ancien)"""
+        """Récupère l'agenda pour une semaine donnée (intranet EDITH)"""
         if not self.is_connected:
             raise Exception('Vous devez être connecté pour accéder à l\'agenda')
-
-        # Ancien intranet
-        if self._is_old_intranet():
-            try:
-                url = f"{self.base_url}/edtetud.php?sem={week_number}&annee={year}"
-                response = self.session.get(url, timeout=10)
-                response.raise_for_status()
-                return self.parse_agenda(response.text, week_number, year)
-            except Exception as e:
-                logger.error(f"Erreur lors de l'accès à l'agenda de la semaine {week_number}: {e}")
-                raise
 
         # Nouveau intranet EDITH - endpoint réel: /timetable?year=YYYY&week=W
         candidates = [
             f"{self.base_url}/timetable?year={year}&week={week_number}",
             f"{self.base_url}/timetable?week={week_number}&year={year}",
-            f"{self.base_url}/timetable?sem={week_number}&annee={year}",
             f"{self.base_url}/timetable/{year}/{week_number}",
         ]
 
@@ -422,119 +382,8 @@ class TSESession:
         return agenda
 
     def parse_agenda(self, html, week_number=None, year=None):
-        """Parse le HTML de l'agenda et extrait les cours (ancien + nouveau EDITH)"""
-        # Détection nouveau format EDITH (Livewire weekly-timetable-view)
-        if 'weekly-timetable-view' in html or ('grid-column:' in html and 'grid-row:' in html):
-            return self._parse_agenda_edith(html, week_number, year)
-
-        soup = BeautifulSoup(html, 'html.parser')
-
-        agenda = {
-            'lundi': [], 'mardi': [], 'mercredi': [], 'jeudi': [],
-            'vendredi': [], 'samedi': [], 'dimanche': []
-        }
-
-        # Trouver tous les cours (ancien sélecteur .tt-event + nouveaux possibles)
-        cours_elements = soup.find_all(class_='tt-event')
-        if not cours_elements:
-            # Essayer d'autres sélecteurs potentiels sur EDITH
-            cours_elements = soup.find_all(class_=re.compile(r'event|edt|calendar|timetable', re.I))
-            # Filtrer pour garder seulement ceux qui ont data-day ou data-id
-            cours_elements = [c for c in cours_elements if c.get('data-day') is not None or c.get('data-id') is not None]
-        if not cours_elements:
-            # Dernier recours: chercher tous les div avec style contenant position absolute (FullCalendar-like)
-            # On loggue pour debug
-            if 'timetable' in html.lower() or 'edt' in html.lower():
-                logger.debug(f"parse_agenda: aucun .tt-event trouvé, HTML taille {len(html)}, extrait: {html[:1000]}")
-
-        for cours in cours_elements:
-            try:
-                # Déterminer le type de cours
-                is_reservation = 'btn-secondary' in cours.get('class', [])
-                cours_id = cours.get('data-id')
-                day = int(cours.get('data-day', 0))
-
-                # Préfixes selon le type
-                date_prefix = 'dater' if is_reservation else 'datef'
-                heure_debut_prefix = 'hdebr' if is_reservation else 'hdeb'
-                heure_fin_prefix = 'hfinr' if is_reservation else 'hfin'
-
-                # Récupération des données
-                date_input = soup.find('input', id=f'{date_prefix}{cours_id}')
-                heure_debut_input = soup.find('input', id=f'{heure_debut_prefix}{cours_id}')
-                heure_fin_input = soup.find('input', id=f'{heure_fin_prefix}{cours_id}')
-                type_input = soup.find('input', id=f'typematiere{cours_id}') if not is_reservation else None
-
-                # Fallback EDITH: peut-être que les infos sont en data-attributes directement
-                if not all([date_input, heure_debut_input, heure_fin_input]):
-                    # Essayer data-date / data-start / data-end
-                    d = cours.get('data-date') or cours.get('data-datef') or cours.get('data-dater')
-                    hd = cours.get('data-hdeb') or cours.get('data-hdebr') or cours.get('data-start')
-                    hf = cours.get('data-hfin') or cours.get('data-hfinr') or cours.get('data-end')
-                    if d and hd and hf:
-                        # Créer des objets factices avec .get('value')
-                        class FakeInput:
-                            def __init__(self, v): self._v=v
-                            def get(self, k, d=''): return self._v if k=='value' else d
-                        date_input = FakeInput(d)
-                        heure_debut_input = FakeInput(hd)
-                        heure_fin_input = FakeInput(hf)
-                    else:
-                        # Autre fallback: extraire depuis texte ou title
-                        continue
-
-                # Extraction des informations
-                titre = cours.get_text().strip().split('\n')[0] if cours.get_text() else ''
-                cours_text = cours.get_text()
-
-                # Détection évaluation (insensible aux accents: "Évaluation" vs "Evaluation")
-                evaluation = self.is_evaluation(cours_text)
-
-                # Détection salle
-                salle = self.extract_salle(cours_text)
-                if 'J021' in salle and 'J022' in salle:
-                    salle = 'J021/J022'
-                    evaluation = True
-
-                # Détection enseignant
-                enseignant = self.extract_enseignant(cours_text, evaluation)
-
-                # Nettoyage du titre
-                titre = self.clean_titre(titre)
-
-                # Parsing des heures
-                debut = self.parse_heure(heure_debut_input.get('value', ''))
-                fin = self.parse_heure(heure_fin_input.get('value', ''))
-
-                # Création de l'objet cours
-                cours_data = {
-                    'date': self.convert_date(date_input.get('value', '')),
-                    'debut': debut,
-                    'fin': fin,
-                    'titre': titre,
-                    'enseignant': enseignant,
-                    'salle': salle,
-                    'type': type_input.get('value', 'Autre') if type_input else cours.get('data-type', 'Autre'),
-                    'evaluation': evaluation or 'btn-danger' in cours.get('class', [])
-                }
-
-                # Ajout au bon jour
-                jours = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche']
-                if 0 <= day < len(jours):
-                    agenda[jours[day]].append(cours_data)
-                else:
-                    # Si day invalide, déduire via date
-                    try:
-                        dt = datetime.strptime(cours_data['date'], '%Y-%m-%d')
-                        agenda[jours[dt.weekday()]].append(cours_data)
-                    except Exception:
-                        agenda['lundi'].append(cours_data)
-
-            except Exception as e:
-                logger.error(f"Erreur lors du parsing d'un cours: {e}")
-                continue
-
-        return agenda
+        """Parse le HTML de l'agenda EDITH (Livewire weekly-timetable-view)."""
+        return self._parse_agenda_edith(html, week_number, year)
 
     def _parse_agenda_edith(self, html, week_number=None, year=None):
         """Parse le nouveau format EDITH (Livewire grid). week/year nécessaires pour calculer les dates."""
@@ -827,8 +676,8 @@ class TSESession:
         if amphi_match:
             return '/'.join(amphi_match)
 
-        # TD, TP, INFO
-        salle_match = re.search(r'(?:TD_|TP ELEC_|INFO_)([A-Z0-9_]+)', cours_text)
+        # TD, TP ELEC / TP_ELEC, INFO
+        salle_match = re.search(r'(?:TD_|TP[ _]ELEC[_ ]|INFO_)([A-Z0-9_]+)', cours_text)
         if salle_match:
             salle = salle_match.group(1)
             # Enlever le premier "_" s'il existe
@@ -836,10 +685,19 @@ class TSESession:
                 salle = salle[1:]
             return salle
 
-        # FST (Forges)
-        fst_match = re.search(r'FST_\s*(L\d{3})', cours_text)
+        # Salles Lxxx (Forges), avec ou sans préfixe FST_
+        fst_match = re.search(r'(?<![A-Z0-9])L\d{3}(?![0-9])', cours_text)
         if fst_match:
-            return f"{fst_match.group(1)} (Forges)"
+            return f"{fst_match.group(0)} (Forges)"
+
+        # Salles Dxxx
+        d_match = re.search(r'(?<![A-Z0-9])D\d{3}(?![0-9])', cours_text)
+        if d_match:
+            return d_match.group(0)
+
+        # Salle TP_ELEC seule (sans numéro)
+        if re.search(r'\bTP[ _]ELEC\b', cours_text):
+            return 'TP_ELEC'
 
         # Cas spéciaux
         if 'newsplex' in cours_text.lower():
@@ -848,17 +706,6 @@ class TSESession:
             return 'Visioconférence'
 
         return 'Non spécifiée'
-
-    def extract_enseignant(self, cours_text, evaluation):
-        """Extrait l'enseignant du texte du cours"""
-        text_for_prof = cours_text
-        if evaluation:
-            text_for_prof = re.sub(r' - EVALUATION$', '', text_for_prof)
-
-        tirets = text_for_prof.split('- ')
-        if len(tirets) > 2:
-            return tirets[2].strip()
-        return ''
 
     def clean_titre(self, titre):
         """Nettoie le titre du cours"""

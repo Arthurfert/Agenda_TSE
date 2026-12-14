@@ -1,6 +1,6 @@
 # Synchronisation Emploi du Temps TSE → Google Calendar
 
-Ce projet permet de synchroniser automatiquement votre emploi du temps de Télécom Saint-Étienne avec votre calendrier Google. **Compatible nouvel intranet**
+Ce projet permet de synchroniser automatiquement votre emploi du temps de Télécom Saint-Étienne avec votre calendrier Google.
 
 ## Fonctionnalités
 
@@ -19,6 +19,8 @@ Ce projet permet de synchroniser automatiquement votre emploi du temps de Télé
 ## Installation
 
 1. **Téléchargez ce projet**
+
+(Normalement si vous lisez ceci c'est déjà fait)
 
 2. **Installez les dépendances**
 
@@ -167,6 +169,11 @@ python emploi-du-temps-tse.py --couleur-td=2 --couleur-cm=3 --couleur-tp=4
 └── README.md                 # Ce fichier
 ```
 
-## Auteur
+## Contribution
 
-**Arthur FERT - Promo 2027**
+Les contributions sont les bienvenues !
+
+## Auteurs
+
+Ce projet à été quasiment entièrement codé par **Aubin Sionville** en javascript.
+Je (*Arthur Fert*) n'ai ajouté que le readme pour plus d'accessibilité, fais quelques légères modifications de détection des salles/partiels,et effectué le portage sur python.
